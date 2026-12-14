@@ -236,6 +236,9 @@ private enum PaperStyle {
 
 struct ContentView: View {
     @Environment(NoteStore.self) private var store
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     @State private var search = ""
     @State private var selectedFilter: NoteFilter = .all
     @AppStorage("paper.noteSort") private var noteSort: NoteSort = .recentlyUpdated
@@ -326,6 +329,23 @@ struct ContentView: View {
                     HStack {
                         Text("이 기기에 자동 저장")
                         Spacer()
+                        #if os(macOS)
+                        if let release = AppUpdater.shared.availableRelease {
+                            Button {
+                                openSettings()
+                            } label: {
+                                Label("새 버전 \(release.tagName) 업데이트", systemImage: "arrow.down.circle.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(PaperStyle.accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button(AppUpdater.shared.shortVersionLabel) {
+                            openSettings()
+                        }
+                        .buttonStyle(.plain)
+                        .help("버전 정보 및 소프트웨어 업데이트")
+                        #endif
                     }
                     .font(.caption2)
                     .foregroundStyle(PaperStyle.muted)

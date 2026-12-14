@@ -6,9 +6,26 @@ import AppKit
 final class PaperletAppDelegate: NSObject, NSApplicationDelegate {
     static var isTerminating = false
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppUpdater.shared.checkForUpdatesIfNeeded()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Self.isTerminating = true
         return .terminateNow
+    }
+}
+
+private struct PaperletUpdateCommands: Commands {
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("업데이트 확인…") {
+                openSettings()
+                AppUpdater.shared.checkForUpdates(userInitiated: true)
+            }
+        }
     }
 }
 #endif
@@ -28,6 +45,13 @@ final class PaperletAppDelegate: NSObject, NSApplicationDelegate {
                 .environment(store)
         }
         .defaultSize(width: 1120, height: 800)
+        .commands {
+            PaperletUpdateCommands()
+        }
+
+        Settings {
+            PaperletSettingsView()
+        }
         #else
         WindowGroup("Paperlet · 메모 보드", id: "board") {
             ContentView()

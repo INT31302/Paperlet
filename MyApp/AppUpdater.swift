@@ -80,9 +80,10 @@ final class AppUpdater {
     }
 
     private var activeTask: Task<Void, Never>?
+    private var shouldPresentAlertOnCompletion = false
 
     var currentVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.3.0"
     }
 
     var currentBuild: String {
@@ -135,9 +136,41 @@ final class AppUpdater {
         checkForUpdates(userInitiated: false)
     }
 
-    func checkForUpdates(userInitiated: Bool = true) {
-        guard !isBusy else { return }
+    func presentUpdateCheckPopup() {
+        switch state {
+        case .available(let release):
+            presentAvailableReleaseAlert(release)
+        case .downloading(let release, let progress):
+            presentInfoAlert(
+                title: "Paperlet \(release.tagName) 다운로드 중",
+                message: "업데이트 파일을 다운로드하고 있습니다. (\(Int(progress * 100))%)"
+            )
+        case .installing(let release, let status):
+            presentInfoAlert(
+                title: "Paperlet \(release.tagName) 설치 준비 중",
+                message: status
+            )
+        case .openedDMG(let release, _):
+            presentInfoAlert(
+                title: "Paperlet \(release.tagName) 설치 파일 열림",
+                message: "열린 DMG 창에서 Paperlet.app을 Applications 폴더로 드래그해 업데이트를 완료하세요."
+            )
+        case .checking:
+            shouldPresentAlertOnCompletion = true
+        case .idle, .upToDate, .error:
+            checkForUpdates(userInitiated: true, presentAlert: true)
+        }
+    }
+
+    func checkForUpdates(userInitiated: Bool = true, presentAlert: Bool = false) {
+        if isBusy {
+            if presentAlert {
+                shouldPresentAlertOnCompletion = true
+            }
+            return
+        }
         activeTask?.cancel()
+        shouldPresentAlertOnCompletion = presentAlert
         if userInitiated {
             state = .checking
         }
@@ -148,16 +181,34 @@ final class AppUpdater {
                 UserDefaults.standard.set(Date(), forKey: self.lastCheckedKey)
                 let current = SemanticVersion(self.currentVersion)
                 let latest = SemanticVersion(release.version)
+                let showAlert = self.shouldPresentAlertOnCompletion
+                self.shouldPresentAlertOnCompletion = false
+
                 if let current, let latest, latest > current {
                     self.state = .available(release)
+                    if showAlert {
+                        self.presentAvailableReleaseAlert(release)
+                    }
                 } else if userInitiated {
                     self.state = .upToDate(Date())
+                    if showAlert {
+                        self.presentInfoAlert(
+                            title: "최신 버전을 사용 중입니다",
+                            message: "Paperlet \(self.displayVersion)이(가) 현재 최신 버전입니다."
+                        )
+                    }
                 }
             } catch is CancellationError {
+                self.shouldPresentAlertOnCompletion = false
                 if userInitiated { self.state = .idle }
             } catch {
+                let showAlert = self.shouldPresentAlertOnCompletion
+                self.shouldPresentAlertOnCompletion = false
                 if userInitiated {
                     self.state = .error(error.localizedDescription)
+                    if showAlert {
+                        self.presentErrorAlert(error.localizedDescription)
+                    }
                 }
             }
         }
@@ -175,9 +226,10 @@ final class AppUpdater {
         activeTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let downloadedDMG = try await self.downloadFile(from: dmgURL, fileName: dmgName) { [weak self] progress in
+                let updaterRef = self
+                let downloadedDMG = try await self.downloadFile(from: dmgURL, fileName: dmgName) { progress in
                     Task { @MainActor in
-                        self?.state = .downloading(release, progress)
+                        updaterRef.state = .downloading(release, progress)
                     }
                 }
 
@@ -213,12 +265,70 @@ final class AppUpdater {
                 case .openDMGManually(let dmgFile):
                     NSWorkspace.shared.open(dmgFile)
                     self.state = .openedDMG(release, dmgFile)
+                    self.presentInfoAlert(
+                        title: "Paperlet \(release.tagName) DMG를 열었습니다",
+                        message: "Paperlet.app을 Applications 폴더로 드래그해 업데이트를 완료하세요."
+                    )
                 }
             } catch is CancellationError {
                 self.state = .available(release)
             } catch {
                 self.state = .error(error.localizedDescription)
+                self.presentErrorAlert(error.localizedDescription)
             }
+        }
+    }
+
+    private func presentInfoAlert(title: String, message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "확인")
+        alert.runModal()
+    }
+
+    private func presentErrorAlert(_ message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = "업데이트를 확인하지 못했습니다"
+        alert.informativeText = message
+        alert.addButton(withTitle: "확인")
+        alert.addButton(withTitle: "릴리즈 페이지 열기")
+        if alert.runModal() == .alertSecondButtonReturn {
+            openReleasesPage()
+        }
+    }
+
+    private func presentAvailableReleaseAlert(_ release: OTAReleaseInfo) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = "새 버전 \(release.tagName)을(를) 사용할 수 있습니다"
+
+        var info = "현재 버전은 \(displayVersion)입니다.\n지금 다운로드하고 설치한 뒤 Paperlet을 자동으로 재시작할까요?"
+        let trimmedNotes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNotes.isEmpty {
+            let previewLines = trimmedNotes.components(separatedBy: .newlines).prefix(8).joined(separator: "\n")
+            info += "\n\n\(previewLines)"
+        }
+        alert.informativeText = info
+        alert.addButton(withTitle: "지금 설치 및 재시작")
+        alert.addButton(withTitle: "나중에")
+        alert.addButton(withTitle: "릴리즈 노트")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            downloadAndInstall(release)
+        case .alertThirdButtonReturn:
+            NSWorkspace.shared.open(release.htmlURL)
+        default:
+            break
         }
     }
 
@@ -519,6 +629,7 @@ private enum OTAError: LocalizedError {
 }
 
 struct PaperletSettingsView: View {
+    @Environment(NoteStore.self) private var store
     @Bindable var updater = AppUpdater.shared
     @Bindable var mcpServer = PaperletMCPServer.shared
     @State private var portInput: String = String(PaperletMCPServer.shared.port)
@@ -527,6 +638,26 @@ struct PaperletSettingsView: View {
 
     var body: some View {
         Form {
+            Section("보안 및 저장소") {
+                LabeledContent("메모 암호화") {
+                    HStack(spacing: 6) {
+                        Image(systemName: store.isStorageLocked ? "exclamationmark.lock.fill" : "lock.shield.fill")
+                            .foregroundStyle(store.isStorageLocked ? .red : .green)
+                        Text(store.isStorageLocked ? "키체인 잠김" : (store.isEncryptedStorageActive ? "AES-256-GCM 활성" : "미암호화"))
+                            .foregroundStyle(store.isStorageLocked ? .red : .secondary)
+                    }
+                }
+                LabeledContent("키 보관 위치", value: "macOS 키체인 (이 기기 전용)")
+                if store.isStorageLocked {
+                    Button("키체인 다시 불러오기") {
+                        store.reload()
+                    }
+                }
+                Text("모든 메모는 AES-256-GCM으로 자동 암호화되어 저장되며, 암호화 키는 macOS 키체인에 안전하게 보관됩니다. 앱 업데이트 후 키체인 접근 팝업이 표시되면 '항상 허용'을 선택하세요.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("MCP 서버 (로컬 HTTP)") {
                 Toggle("Paperlet 실행 중 MCP 서버 켜기", isOn: $mcpServer.isEnabled)
 
@@ -597,65 +728,11 @@ struct PaperletSettingsView: View {
                 LabeledContent("현재 버전", value: updater.displayVersion)
                 Toggle("자동으로 업데이트 확인", isOn: $updater.autoCheckEnabled)
 
-                switch updater.state {
-                case .idle:
-                    EmptyView()
-                case .checking:
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("최신 버전을 확인하는 중…")
-                            .foregroundStyle(.secondary)
-                    }
-                case .upToDate(let date):
-                    Text("최신 버전입니다. (\(date.formatted(date: .omitted, time: .shortened)) 확인)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                case .available(let release):
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label("새 버전 \(release.tagName) 사용 가능", systemImage: "arrow.down.circle.fill")
-                            .foregroundStyle(Color.accentColor)
-                            .font(.callout.weight(.semibold))
-                        if !release.notes.isEmpty {
-                            Text(release.notes)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(5)
-                        }
-                    }
-                case .downloading(let release, let progress):
-                    ProgressView(value: progress) {
-                        Text("\(release.tagName) 다운로드 중… (\(Int(progress * 100))%)")
-                            .font(.caption)
-                    }
-                case .installing(_, let status):
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                case .openedDMG(let release, _):
-                    Text("\(release.tagName) DMG를 열었습니다. Paperlet.app을 Applications 폴더로 드래그해 업데이트하세요.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                case .error(let message):
-                    Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-
                 HStack {
-                    if case .available(let release) = updater.state {
-                        Button("지금 설치 및 재시작") {
-                            updater.downloadAndInstall(release)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    } else {
-                        Button("업데이트 확인") {
-                            updater.checkForUpdates(userInitiated: true)
-                        }
-                        .disabled(updater.isBusy)
+                    Button("업데이트 확인…") {
+                        updater.presentUpdateCheckPopup()
                     }
+                    .disabled(updater.isBusy)
 
                     Spacer()
 

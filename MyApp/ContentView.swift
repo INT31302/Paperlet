@@ -164,8 +164,12 @@ enum NoteSort: String, CaseIterable, Identifiable {
 final class NoteStore {
     var notes: [StickyNote] = []
     var storageError: String?
-    private let key = "paper.stickyNotes.v1"
+    var isEncryptedStorageActive = false
+    var isStorageLocked = false
+    private let encryptedKey = "paper.stickyNotes.encrypted.v1"
+    private let legacyPlaintextKey = "paper.stickyNotes.v1"
     private let defaults: UserDefaults
+    private let crypto: NoteCrypto
     private let desktopNotesKey = "paper.desktopNotes.v1"
     @ObservationIgnored private var restoredDesktopNotes = false
 
@@ -189,27 +193,89 @@ final class NoteStore {
         return desktopNoteIDs
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, crypto: NoteCrypto? = nil) {
         self.defaults = defaults
+        self.crypto = crypto ?? NoteCrypto()
         savedDesktopNoteIDs = (defaults.stringArray(forKey: desktopNotesKey) ?? []).compactMap(UUID.init(uuidString:))
-        guard let data = defaults.data(forKey: key) else {
-            notes = StickyNote.examples
-            save()
+        loadNotes()
+    }
+
+    func reload() {
+        crypto.clearCache()
+        loadNotes()
+    }
+
+    private func loadNotes() {
+        if let encryptedData = defaults.data(forKey: encryptedKey) {
+            do {
+                let plaintext = try crypto.decrypt(encryptedData)
+                notes = try JSONDecoder().decode([StickyNote].self, from: plaintext)
+                isEncryptedStorageActive = true
+                isStorageLocked = false
+                storageError = nil
+                if defaults.object(forKey: legacyPlaintextKey) != nil {
+                    defaults.removeObject(forKey: legacyPlaintextKey)
+                }
+            } catch {
+                isEncryptedStorageActive = true
+                isStorageLocked = true
+                storageError = error.localizedDescription
+            }
             return
         }
-        do {
-            notes = try JSONDecoder().decode([StickyNote].self, from: data)
-        } catch {
-            storageError = "저장된 메모를 읽지 못했습니다. 기존 데이터는 유지됩니다."
+
+        if let legacyData = defaults.data(forKey: legacyPlaintextKey) {
+            do {
+                notes = try JSONDecoder().decode([StickyNote].self, from: legacyData)
+            } catch {
+                isStorageLocked = true
+                storageError = "저장된 메모를 읽지 못했습니다. 기존 데이터는 유지됩니다."
+                return
+            }
+
+            do {
+                try persistEncrypted(notes, verifyRoundTrip: true)
+                defaults.removeObject(forKey: legacyPlaintextKey)
+                isEncryptedStorageActive = true
+                isStorageLocked = false
+                storageError = nil
+            } catch {
+                isEncryptedStorageActive = false
+                isStorageLocked = true
+                storageError = "메모 암호화 전환에 실패했습니다. 기존 데이터는 유지됩니다. (\(error.localizedDescription))"
+            }
+            return
         }
+
+        notes = StickyNote.examples
+        save()
+    }
+
+    private func persistEncrypted(_ items: [StickyNote], verifyRoundTrip: Bool = false) throws {
+        let plaintext = try JSONEncoder().encode(items)
+        let ciphertext = try crypto.encrypt(plaintext)
+        if verifyRoundTrip {
+            let decrypted = try crypto.decrypt(ciphertext)
+            guard decrypted == plaintext else {
+                throw NoteCryptoError.decryptionFailed
+            }
+        }
+        defaults.set(ciphertext, forKey: encryptedKey)
     }
 
     func save() {
+        guard !isStorageLocked else {
+            storageError = "암호화 저장소가 잠겨 있어 변경사항을 저장하지 않았습니다. 키체인 접근 허용 후 다시 시도해 주세요."
+            return
+        }
         do {
-            let data = try JSONEncoder().encode(notes)
-            defaults.set(data, forKey: key)
+            try persistEncrypted(notes)
+            if defaults.object(forKey: legacyPlaintextKey) != nil {
+                defaults.removeObject(forKey: legacyPlaintextKey)
+            }
+            isEncryptedStorageActive = true
         } catch {
-            storageError = "메모를 저장하지 못했습니다: \(error.localizedDescription)"
+            storageError = "메모를 암호화하여 저장하지 못했습니다: \(error.localizedDescription)"
         }
     }
 
@@ -242,6 +308,8 @@ final class NoteStore {
 
     func delete(_ note: StickyNote) {
         setDesktopNoteOpen(note.id, isOpen: false)
+        defaults.removeObject(forKey: "paper.desktopNote.\(note.id.uuidString).alwaysOnTop")
+        defaults.removeObject(forKey: "paper.desktopNote.\(note.id.uuidString).isLocked")
         notes.removeAll { $0.id == note.id }
         save()
     }
@@ -347,18 +415,43 @@ struct ContentView: View {
                         .padding(geometry.size.width > 760 ? 34 : 22)
                     }
                     HStack {
-                        Text("이 기기에 자동 저장")
+                        if store.isStorageLocked {
+                            Button {
+                                store.reload()
+                            } label: {
+                                Label("암호화 저장소 잠김 · 다시 시도", systemImage: "exclamationmark.lock")
+                                    .foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+                        } else if store.isEncryptedStorageActive {
+                            Label("AES-256 암호화되어 이 기기에 저장", systemImage: "lock.shield")
+                        } else {
+                            Text("이 기기에 자동 저장")
+                        }
                         Spacer()
                         #if os(macOS)
-                        if let release = AppUpdater.shared.availableRelease {
+                        switch AppUpdater.shared.state {
+                        case .checking:
+                            Text("업데이트 확인 중…")
+                                .foregroundStyle(PaperStyle.muted)
+                        case .downloading(let release, let progress):
+                            Text("\(release.tagName) 다운로드 중 \(Int(progress * 100))%")
+                                .foregroundStyle(PaperStyle.accent)
+                                .monospacedDigit()
+                        case .installing(_, let status):
+                            Text(status)
+                                .foregroundStyle(PaperStyle.accent)
+                        case .available(let release):
                             Button {
-                                openSettings()
+                                AppUpdater.shared.presentUpdateCheckPopup()
                             } label: {
                                 Label("새 버전 \(release.tagName) 업데이트", systemImage: "arrow.down.circle.fill")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(PaperStyle.accent)
                             }
                             .buttonStyle(.plain)
+                        default:
+                            EmptyView()
                         }
                         Button {
                             openSettings()
@@ -373,10 +466,10 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                         .help("MCP 서버: \(PaperletMCPServer.shared.statusLabel)")
                         Button(AppUpdater.shared.shortVersionLabel) {
-                            openSettings()
+                            AppUpdater.shared.presentUpdateCheckPopup()
                         }
                         .buttonStyle(.plain)
-                        .help("버전 정보 및 소프트웨어 업데이트")
+                        .help("버전 정보 및 소프트웨어 업데이트 확인")
                         #endif
                     }
                     .font(.caption2)
@@ -405,6 +498,11 @@ struct ContentView: View {
             Text("삭제한 메모는 되돌릴 수 없습니다.")
         }
         .alert("저장 알림", isPresented: Binding(get: { store.storageError != nil }, set: { if !$0 { store.storageError = nil } })) {
+            if store.isStorageLocked {
+                Button("다시 시도") {
+                    store.reload()
+                }
+            }
             Button("확인") { store.storageError = nil }
         } message: {
             Text(store.storageError ?? "")

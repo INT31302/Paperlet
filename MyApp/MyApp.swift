@@ -26,8 +26,7 @@ private struct PaperletUpdateCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .appInfo) {
             Button("업데이트 확인…") {
-                openSettings()
-                AppUpdater.shared.checkForUpdates(userInitiated: true)
+                AppUpdater.shared.presentUpdateCheckPopup()
             }
             Button("MCP 서버 설정…") {
                 openSettings()
@@ -67,6 +66,7 @@ private struct PaperletUpdateCommands: Commands {
 
         Settings {
             PaperletSettingsView()
+                .environment(store)
         }
         #else
         WindowGroup("Paperlet · 메모 보드", id: "board") {

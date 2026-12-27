@@ -579,6 +579,9 @@ final class PaperletMCPServer {
         guard let store else {
             return Self.toolError("Paperlet note store is not initialized.")
         }
+        if store.isStorageLocked {
+            return Self.toolError("Paperlet encrypted storage is currently locked (Keychain access required). Approve Keychain access in Paperlet and retry.")
+        }
 
         switch name {
         case "list_notes":

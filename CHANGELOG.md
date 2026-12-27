@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-27
+
+### Added
+- 내장 로컬 HTTP (Streamable HTTP) MCP 서버 추가 (`http://127.0.0.1:41923/mcp`, `127.0.0.1` 로컬 전용 및 `Host`/`Origin` 검증)
+- MCP 도구 7종(`list_notes`, `get_note`, `create_note`, `update_note`, `toggle_task`, `delete_note`, `set_desktop_window`) 및 리소스(`paperlet://notes`, `paperlet://notes/<uuid>`) 제공
+- macOS 설정 창(`⌘,`)에 MCP 서버 ON/OFF, 포트 설정, 실행 상태 표시 및 T3 Code·Codex·Antigravity용 원클릭 설정 복사 버튼 추가
+- 메모 보드 하단 상태 바에 `MCP` 실행 상태 표시 및 앱 메뉴 `MCP 서버 설정…` 추가
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

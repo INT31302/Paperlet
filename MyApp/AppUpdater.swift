@@ -82,7 +82,7 @@ final class AppUpdater {
     private var activeTask: Task<Void, Never>?
 
     var currentVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
     }
 
     var currentBuild: String {
@@ -520,9 +520,79 @@ private enum OTAError: LocalizedError {
 
 struct PaperletSettingsView: View {
     @Bindable var updater = AppUpdater.shared
+    @Bindable var mcpServer = PaperletMCPServer.shared
+    @State private var portInput: String = String(PaperletMCPServer.shared.port)
+    @State private var portError: String?
+    @State private var copiedLabel: String?
 
     var body: some View {
         Form {
+            Section("MCP 서버 (로컬 HTTP)") {
+                Toggle("Paperlet 실행 중 MCP 서버 켜기", isOn: $mcpServer.isEnabled)
+
+                LabeledContent("상태") {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(mcpStatusColor)
+                            .frame(width: 8, height: 8)
+                        Text(mcpServer.statusLabel)
+                            .foregroundStyle(mcpStatusTextColor)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("포트")
+                    Spacer()
+                    TextField("41923", text: $portInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 84)
+                        .multilineTextAlignment(.trailing)
+                        .onSubmit { applyPort() }
+                    Button("적용") { applyPort() }
+                        .disabled(portInput.trimmingCharacters(in: .whitespacesAndNewlines) == String(mcpServer.port))
+                }
+
+                if let portError {
+                    Text(portError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                LabeledContent("엔드포인트") {
+                    Text(mcpServer.endpointURLString)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("URL 복사") {
+                            copyToPasteboard(mcpServer.endpointURLString, label: "URL 복사됨")
+                        }
+                        Button("JSON 복사") {
+                            copyToPasteboard(mcpServer.jsonConfigSnippet, label: "T3 Code / Antigravity JSON 복사됨")
+                        }
+                        Button("Codex 명령 복사") {
+                            copyToPasteboard(mcpServer.codexCommandSnippet, label: "Codex CLI 명령 복사됨")
+                        }
+                        Button("TOML 복사") {
+                            copyToPasteboard(mcpServer.codexTomlSnippet, label: "Codex TOML 복사됨")
+                        }
+                    }
+                    .controlSize(.small)
+
+                    if let copiedLabel {
+                        Label(copiedLabel, systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+
+                    Text("T3 Code, Codex, Antigravity에서 위 Streamable HTTP URL로 연결하면 Paperlet이 켜져 있는 동안 메모 조회·검색·작성·수정·체크리스트 토글·바탕화면 창 제어를 바로 사용할 수 있습니다. (127.0.0.1 로컬 전용)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("소프트웨어 업데이트") {
                 LabeledContent("현재 버전", value: updater.displayVersion)
                 Toggle("자동으로 업데이트 확인", isOn: $updater.autoCheckEnabled)
@@ -597,8 +667,47 @@ struct PaperletSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 420)
+        .frame(width: 480)
         .padding(.vertical, 8)
+        .onAppear {
+            portInput = String(mcpServer.port)
+        }
+    }
+
+    private var mcpStatusColor: Color {
+        switch mcpServer.state {
+        case .running: .green
+        case .starting: .orange
+        case .error: .red
+        case .stopped: .secondary.opacity(0.5)
+        }
+    }
+
+    private var mcpStatusTextColor: Color {
+        if case .error = mcpServer.state { return .red }
+        return .secondary
+    }
+
+    private func applyPort() {
+        let trimmed = portInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Int(trimmed), (1024...65535).contains(parsed) else {
+            portError = "포트는 1024~65535 사이의 숫자로 입력해 주세요."
+            return
+        }
+        portError = nil
+        mcpServer.port = UInt16(parsed)
+    }
+
+    private func copyToPasteboard(_ value: String, label: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copiedLabel = label
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            if copiedLabel == label {
+                copiedLabel = nil
+            }
+        }
     }
 }
 #endif

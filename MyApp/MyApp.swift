@@ -14,6 +14,10 @@ final class PaperletAppDelegate: NSObject, NSApplicationDelegate {
         Self.isTerminating = true
         return .terminateNow
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        PaperletMCPServer.shared.stop()
+    }
 }
 
 private struct PaperletUpdateCommands: Commands {
@@ -25,16 +29,28 @@ private struct PaperletUpdateCommands: Commands {
                 openSettings()
                 AppUpdater.shared.checkForUpdates(userInitiated: true)
             }
+            Button("MCP 서버 설정…") {
+                openSettings()
+            }
         }
     }
 }
 #endif
 
 @main struct MyApp: App {
-    @State private var store = NoteStore()
+    @State private var store: NoteStore
     #if os(macOS)
     @NSApplicationDelegateAdaptor(PaperletAppDelegate.self) private var appDelegate
     #endif
+
+    init() {
+        let noteStore = NoteStore()
+        _store = State(initialValue: noteStore)
+        #if os(macOS)
+        PaperletMCPServer.shared.attach(store: noteStore)
+        PaperletMCPServer.shared.startIfEnabled()
+        #endif
+    }
 
     var body: some Scene {
         #if os(macOS)

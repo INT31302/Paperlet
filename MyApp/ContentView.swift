@@ -28,6 +28,12 @@ enum NoteColor: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct NoteTask: Equatable {
+    let lineIndex: Int
+    let text: String
+    let done: Bool
+}
+
 struct StickyNote: Identifiable, Codable, Equatable {
     var id = UUID()
     var title: String
@@ -36,15 +42,29 @@ struct StickyNote: Identifiable, Codable, Equatable {
     var pinned = false
     var updatedAt = Date()
 
-    mutating func toggleTask(at lineIndex: Int) {
+    func tasks() -> [NoteTask] {
+        MarkdownBlock.parse(text).compactMap { block in
+            guard case .task(let done) = block.kind else { return nil }
+            return NoteTask(lineIndex: block.id, text: block.text, done: done)
+        }
+    }
+
+    mutating func setTask(at lineIndex: Int, done targetDone: Bool) {
         // Use the original line number, retaining indentation, blank lines and other Markdown.
         guard let block = MarkdownBlock.parse(text).first(where: { $0.id == lineIndex }),
-              case .task(let done) = block.kind else { return }
+              case .task(let currentDone) = block.kind,
+              currentDone != targetDone else { return }
         var lines = text.components(separatedBy: "\n")
         guard lines.indices.contains(lineIndex),
-              let marker = lines[lineIndex].range(of: done ? "- [x]" : "- [ ]", options: .caseInsensitive) else { return }
-        lines[lineIndex].replaceSubrange(marker, with: done ? "- [ ]" : "- [x]")
+              let marker = lines[lineIndex].range(of: currentDone ? "- [x]" : "- [ ]", options: .caseInsensitive) else { return }
+        lines[lineIndex].replaceSubrange(marker, with: targetDone ? "- [x]" : "- [ ]")
         text = lines.joined(separator: "\n")
+    }
+
+    mutating func toggleTask(at lineIndex: Int) {
+        guard let block = MarkdownBlock.parse(text).first(where: { $0.id == lineIndex }),
+              case .task(let done) = block.kind else { return }
+        setTask(at: lineIndex, done: !done)
     }
 
     static let examples: [StickyNote] = [
@@ -213,8 +233,8 @@ final class NoteStore {
         )
     }
 
-    func add(color: NoteColor = .butter, pinned: Bool = false, text: String = "") -> StickyNote {
-        let note = StickyNote(title: "", text: text, color: color, pinned: pinned)
+    func add(title: String = "", color: NoteColor = .butter, pinned: Bool = false, text: String = "") -> StickyNote {
+        let note = StickyNote(title: title, text: text, color: color, pinned: pinned)
         notes.insert(note, at: 0)
         save()
         return note
@@ -340,6 +360,18 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        Button {
+                            openSettings()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(PaperletMCPServer.shared.state.isRunning ? Color.green : PaperStyle.muted.opacity(0.45))
+                                    .frame(width: 6, height: 6)
+                                Text("MCP")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("MCP 서버: \(PaperletMCPServer.shared.statusLabel)")
                         Button(AppUpdater.shared.shortVersionLabel) {
                             openSettings()
                         }
@@ -870,9 +902,18 @@ private struct NoteEditor: View {
 struct DesktopNoteRestoration: ViewModifier {
     @Environment(NoteStore.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     func body(content: Content) -> some View {
         content.task {
+            PaperletMCPServer.shared.registerWindowActions(
+                openDesktopNote: { id in
+                    openWindow(id: "desktop-note", value: id)
+                },
+                closeDesktopNote: { id in
+                    dismissWindow(id: "desktop-note", value: id)
+                }
+            )
             for id in store.desktopNotesToRestore() {
                 openWindow(id: "desktop-note", value: id)
             }
